@@ -1,0 +1,137 @@
+"""
+FastAPI application — routes for document upload, chat, and reset.
+"""
+
+import io
+import os
+
+import pdfplumber
+from dotenv import load_dotenv
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+load_dotenv()
+
+import pipeline  # noqa: E402 — must come after load_dotenv so env vars are present
+
+# ---------------------------------------------------------------------------
+# App setup
+# ---------------------------------------------------------------------------
+
+app = FastAPI(title="Cohere RAG Chatbot API", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",  # Vite default
+        "http://localhost:3000",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ---------------------------------------------------------------------------
+# Request / response models
+# ---------------------------------------------------------------------------
+
+
+class ChatRequest(BaseModel):
+    query: str
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/upload")
+async def upload_document(file: UploadFile = File(...)):
+    """
+    Accept a PDF or plain-text file, extract its text, chunk it, embed the
+    chunks, and store a FAISS index in memory.
+    """
+    content = await file.read()
+    filename = file.filename or ""
+
+    if filename.lower().endswith(".pdf"):
+        text = _extract_pdf(content)
+    elif filename.lower().endswith(".txt") or (file.content_type or "").startswith("text/"):
+        text = content.decode("utf-8", errors="ignore")
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported file type. Please upload a PDF (.pdf) or plain-text (.txt) file.",
+        )
+
+    text = text.strip()
+    if not text:
+        raise HTTPException(
+            status_code=400,
+            detail="Could not extract any text from the uploaded file.",
+        )
+
+    try:
+        chunk_count = pipeline.ingest_document(text)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Processing failed: {exc}") from exc
+
+    return {
+        "message": f"Document ingested successfully.",
+        "chunk_count": chunk_count,
+        "filename": filename,
+    }
+
+
+@app.post("/api/chat")
+async def chat(request: ChatRequest):
+    """
+    Run the full RAG pipeline (embed query → FAISS retrieve → Cohere rerank →
+    command-r-plus grounded generation) and return the answer with citations.
+    """
+    query = request.query.strip()
+    if not query:
+        raise HTTPException(status_code=400, detail="Query cannot be empty.")
+
+    if not pipeline.has_document():
+        return {
+            "answer": "Please upload a document first before asking questions.",
+            "citations": [],
+            "source_chunks": [],
+        }
+
+    try:
+        result = pipeline.query_document(query)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Query failed: {exc}") from exc
+
+    return result
+
+
+@app.post("/api/reset")
+async def reset():
+    """Clear the current document and index so a new one can be uploaded."""
+    pipeline.reset()
+    return {"message": "Document cleared. You may upload a new document."}
+
+
+@app.get("/api/status")
+async def status():
+    return {"document_loaded": pipeline.has_document()}
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _extract_pdf(content: bytes) -> str:
+    pages = []
+    with pdfplumber.open(io.BytesIO(content)) as pdf:
+        for page in pdf.pages:
+            page_text = page.extract_text()
+            if page_text:
+                pages.append(page_text)
+    return "\n\n".join(pages)

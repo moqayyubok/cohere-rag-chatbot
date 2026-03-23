@@ -1,0 +1,9 @@
+cohere>=5.0.0
+fastapi>=0.110.0
+uvicorn[standard]>=0.29.0
+python-multipart>=0.0.9
+pdfplumber>=0.10.3
+faiss-cpu>=1.7.4
+numpy>=1.26.0
+python-dotenv>=1.0.1
+fpdf2>=2.7.9

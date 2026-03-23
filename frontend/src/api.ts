@@ -1,0 +1,48 @@
+import type { Citation, SourceChunk } from "./types";
+
+const BASE = "/api";
+
+export interface UploadResult {
+  message: string;
+  chunk_count: number;
+  filename: string;
+}
+
+export interface ChatResult {
+  answer: string;
+  citations: Citation[];
+  source_chunks: SourceChunk[];
+}
+
+export async function uploadDocument(file: File): Promise<UploadResult> {
+  const form = new FormData();
+  form.append("file", file);
+  const res = await fetch(`${BASE}/upload`, { method: "POST", body: form });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Upload failed" }));
+    throw new Error(err.detail ?? "Upload failed");
+  }
+  return res.json();
+}
+
+export async function sendQuery(query: string): Promise<ChatResult> {
+  const res = await fetch(`${BASE}/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ query }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Request failed" }));
+    throw new Error(err.detail ?? "Request failed");
+  }
+  return res.json();
+}
+
+export async function resetDocument(): Promise<void> {
+  await fetch(`${BASE}/reset`, { method: "POST" });
+}
+
+export async function getStatus(): Promise<{ document_loaded: boolean }> {
+  const res = await fetch(`${BASE}/status`);
+  return res.json();
+}
