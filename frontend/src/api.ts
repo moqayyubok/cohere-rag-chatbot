@@ -19,8 +19,8 @@ export async function uploadDocument(file: File): Promise<UploadResult> {
   form.append("file", file);
   const res = await fetch(`${BASE}/upload`, { method: "POST", body: form });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "Upload failed" }));
-    throw new Error(err.detail ?? "Upload failed");
+    const err = await res.json().catch(() => ({ detail: res.statusText || "Upload failed" }));
+    throw new Error(err.detail ?? res.statusText ?? "Upload failed");
   }
   return res.json();
 }
@@ -39,7 +39,11 @@ export async function sendQuery(query: string): Promise<ChatResult> {
 }
 
 export async function resetDocument(): Promise<void> {
-  await fetch(`${BASE}/reset`, { method: "POST" });
+  const res = await fetch(`${BASE}/reset`, { method: "POST" });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText || "Reset failed" }));
+    throw new Error(err.detail ?? res.statusText ?? "Reset failed");
+  }
 }
 
 export async function getStatus(): Promise<{ document_loaded: boolean }> {

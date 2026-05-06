@@ -1,5 +1,5 @@
-import { useCallback, useState } from "react";
-import { resetDocument, sendQuery, uploadDocument } from "./api";
+import { useCallback, useEffect, useState } from "react";
+import { getStatus, resetDocument, sendQuery, uploadDocument } from "./api";
 import { ChatWindow } from "./components/ChatWindow";
 import { CitationPanel } from "./components/CitationPanel";
 import { FileUpload } from "./components/FileUpload";
@@ -15,6 +15,9 @@ export default function App() {
   const [uploading, setUploading] = useState(false);
   const [documentLoaded, setDocumentLoaded] = useState(false);
   const [docName, setDocName] = useState("");
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [apiDown, setApiDown] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
 
   // Citation panel state
   const [activeCitation, setActiveCitation] = useState<{ chunk: SourceChunk; num: number } | null>(
@@ -26,6 +29,7 @@ export default function App() {
   // ------------------------------------------------------------------
   const handleUpload = useCallback(async (file: File) => {
     setUploading(true);
+    setUploadError(null);
     try {
       const result = await uploadDocument(file);
       setDocumentLoaded(true);
@@ -40,15 +44,7 @@ export default function App() {
         },
       ]);
     } catch (err) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: uid(),
-          role: "assistant",
-          content: `Upload failed: ${(err as Error).message}`,
-          isError: true,
-        },
-      ]);
+      setUploadError((err as Error).message);
     } finally {
       setUploading(false);
     }
@@ -57,13 +53,65 @@ export default function App() {
   // ------------------------------------------------------------------
   // Reset
   // ------------------------------------------------------------------
-  const handleReset = useCallback(async () => {
-    await resetDocument();
-    setDocumentLoaded(false);
-    setDocName("");
-    setMessages([]);
-    setActiveCitation(null);
+  const handleReset = useCallback(async (afterReset?: () => void) => {
+    setUploadError(null);
+    try {
+      await resetDocument();
+      setDocumentLoaded(false);
+      setDocName("");
+      setMessages([]);
+      setActiveCitation(null);
+      afterReset?.();
+    } catch (err) {
+      setUploadError((err as Error).message);
+    }
   }, []);
+
+  useEffect(() => {
+    getStatus()
+      .then(() => setApiDown(false))
+      .catch(() => setApiDown(true));
+  }, []);
+
+  useEffect(() => {
+    const hasFiles = (event: DragEvent) =>
+      Array.from(event.dataTransfer?.types ?? []).includes("Files");
+
+    const handleDragOver = (event: DragEvent) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      setIsDragging(true);
+    };
+
+    const handleDragLeave = (event: DragEvent) => {
+      if (event.relatedTarget === null) {
+        setIsDragging(false);
+      }
+    };
+
+    const handleDrop = (event: DragEvent) => {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      setIsDragging(false);
+      const file = event.dataTransfer?.files[0];
+      if (!file) return;
+      if (!file.name.match(/\.(pdf|txt)$/i)) {
+        setUploadError("Please upload a PDF or .txt file.");
+        return;
+      }
+      void handleUpload(file);
+    };
+
+    window.addEventListener("dragover", handleDragOver);
+    window.addEventListener("dragleave", handleDragLeave);
+    window.addEventListener("drop", handleDrop);
+
+    return () => {
+      window.removeEventListener("dragover", handleDragOver);
+      window.removeEventListener("dragleave", handleDragLeave);
+      window.removeEventListener("drop", handleDrop);
+    };
+  }, [handleUpload]);
 
   // ------------------------------------------------------------------
   // Send query
@@ -126,6 +174,7 @@ export default function App() {
             onReset={handleReset}
             documentLoaded={documentLoaded}
             uploading={uploading}
+            uploadError={uploadError}
           />
 
           {/* Title / doc name */}
@@ -149,6 +198,12 @@ export default function App() {
             </span>
           </div>
         </header>
+
+        {apiDown && (
+          <div className="shrink-0 border-b border-red-900/60 bg-red-950/50 px-4 py-2 text-sm text-red-300">
+            Backend unreachable — is uvicorn running on :8000?
+          </div>
+        )}
 
         {/* Chat area */}
         <ChatWindow
@@ -218,6 +273,12 @@ export default function App() {
           chunkNumber={activeCitation.num}
           onClose={() => setActiveCitation(null)}
         />
+      )}
+
+      {isDragging && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center border-4 border-dashed border-indigo-400 bg-indigo-950/70 text-xl font-semibold text-indigo-100">
+          Drop PDF or .txt here
+        </div>
       )}
     </div>
   );

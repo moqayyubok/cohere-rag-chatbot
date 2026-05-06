@@ -9,6 +9,7 @@ import pdfplumber
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from pdfminer.pdfparser import PDFSyntaxError
 from pydantic import BaseModel
 
 load_dotenv()
@@ -56,8 +57,20 @@ async def upload_document(file: UploadFile = File(...)):
     content = await file.read()
     filename = file.filename or ""
 
-    if filename.lower().endswith(".pdf"):
-        text = _extract_pdf(content)
+    is_pdf = filename.lower().endswith(".pdf")
+    if is_pdf:
+        try:
+            text = _extract_pdf(content)
+        except (getattr(pdfplumber, "PDFSyntaxError", PDFSyntaxError), PDFSyntaxError) as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="PDF could not be read. It may be password-protected or corrupted.",
+            ) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="PDF could not be read. It may be password-protected or corrupted.",
+            ) from exc
     elif filename.lower().endswith(".txt") or (file.content_type or "").startswith("text/"):
         text = content.decode("utf-8", errors="ignore")
     else:
@@ -68,9 +81,14 @@ async def upload_document(file: UploadFile = File(...)):
 
     text = text.strip()
     if not text:
+        if is_pdf:
+            raise HTTPException(
+                status_code=400,
+                detail="No text found. This appears to be a scanned/image-only PDF — OCR is not yet supported. Try a text-based PDF or paste the text into a .txt file.",
+            )
         raise HTTPException(
             status_code=400,
-            detail="Could not extract any text from the uploaded file.",
+            detail="No text found in the .txt file. Please upload a non-empty text file.",
         )
 
     try:
