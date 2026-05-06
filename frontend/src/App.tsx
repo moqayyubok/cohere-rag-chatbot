@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { getStatus, resetDocument, sendQuery, uploadDocument } from "./api";
+import { getStatus, resetDocument, sendQuery, type ChatHistoryItem, uploadDocument } from "./api";
 import { ChatWindow } from "./components/ChatWindow";
 import { CitationPanel } from "./components/CitationPanel";
 import { FileUpload } from "./components/FileUpload";
@@ -123,12 +123,27 @@ export default function App() {
     setInput("");
     setActiveCitation(null);
 
+    // Build chat history from messages:
+    // - skip assistant messages with no source_chunks/citations (system greetings/errors)
+    // - map role: user→USER, assistant→CHATBOT
+    const chatHistory: ChatHistoryItem[] = messages
+      .filter((msg) => {
+        if (msg.role === "assistant") {
+          return msg.source_chunks !== undefined || msg.citations !== undefined;
+        }
+        return true;
+      })
+      .map((msg) => ({
+        role: msg.role === "user" ? "USER" : "CHATBOT",
+        message: msg.content,
+      }));
+
     const userMsg: Message = { id: uid(), role: "user", content: query };
     setMessages((prev) => [...prev, userMsg]);
     setLoading(true);
 
     try {
-      const result = await sendQuery(query);
+      const result = await sendQuery(query, chatHistory);
       setMessages((prev) => [
         ...prev,
         {
@@ -152,7 +167,7 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [input, loading]);
+  }, [input, loading, messages]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {

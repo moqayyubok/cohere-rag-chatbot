@@ -10,15 +10,16 @@ State is kept in module-level variables (in-memory, single document at a time).
 """
 
 import os
+import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import cohere
 import faiss
 import numpy as np
 from dotenv import load_dotenv
 
-from chunker import chunk_text
+from chunker import chunk_text, chunk_pages
 
 # ---------------------------------------------------------------------------
 # Load .env from the backend directory explicitly, regardless of cwd
@@ -43,8 +44,30 @@ co = cohere.Client(api_key=_api_key)
 # In-memory state (one document at a time)
 # ---------------------------------------------------------------------------
 
-_chunks: List[str] = []
+_chunks: List[Dict[str, Any]] = []
 _index: Optional[faiss.IndexFlatIP] = None  # cosine sim via inner-product on normalised vecs
+_DATA_DIR = Path(__file__).parent / "data"
+
+
+def _try_load() -> None:
+    """Load index and chunks from disk if they exist."""
+    index_path = _DATA_DIR / "index.faiss"
+    chunks_path = _DATA_DIR / "chunks.json"
+    if index_path.exists() and chunks_path.exists():
+        global _index, _chunks
+        _index = faiss.read_index(str(index_path))
+        with open(chunks_path, "r", encoding="utf-8") as f:
+            _chunks = json.load(f)
+        print(f"Loaded index and {len(_chunks)} chunks from {_DATA_DIR}")
+
+
+def _save() -> None:
+    """Save index and chunks to disk."""
+    _DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if _index is not None:
+        faiss.write_index(_index, str(_DATA_DIR / "index.faiss"))
+    with open(_DATA_DIR / "chunks.json", "w", encoding="utf-8") as f:
+        json.dump(_chunks, f, ensure_ascii=False)
 
 
 # ---------------------------------------------------------------------------
@@ -52,18 +75,20 @@ _index: Optional[faiss.IndexFlatIP] = None  # cosine sim via inner-product on no
 # ---------------------------------------------------------------------------
 
 
-def ingest_document(text: str) -> int:
+def ingest_document(passages: List[Tuple[str, Optional[int]]]) -> int:
     """
-    Chunk *text*, embed each chunk, and build a FAISS index.
+    Chunk passages (text, page_number_or_None), embed each chunk, and build a FAISS index.
     Returns the number of chunks created.
     """
     global _chunks, _index
 
-    chunks = chunk_text(text)
+    chunks = chunk_pages(passages)
     if not chunks:
         raise ValueError("No text chunks could be extracted from the document.")
 
-    embeddings = _embed(chunks, input_type="search_document")  # (N, D) float32
+    # Extract text for embedding
+    texts = [c["text"] for c in chunks]
+    embeddings = _embed(texts, input_type="search_document")  # (N, D) float32
 
     # Build FAISS index using inner-product on L2-normalised vectors
     # → equivalent to cosine similarity.
@@ -75,10 +100,12 @@ def ingest_document(text: str) -> int:
     _chunks = chunks
     _index = index
 
+    _save()
+
     return len(_chunks)
 
 
-def query_document(query: str) -> Dict[str, Any]:
+def query_document(query: str, chat_history: Optional[List[dict]] = None) -> Dict[str, Any]:
     """
     Run the full retrieve → rerank → generate pipeline for *query*.
     Returns a dict with 'answer', 'citations', and 'source_chunks'.
@@ -93,7 +120,7 @@ def query_document(query: str) -> Dict[str, Any]:
     # ---- Step 3: retrieve top-10 by cosine similarity -----------------------
     k = min(10, len(_chunks))
     scores, indices = _index.search(q_emb, k)
-    candidate_texts = [_chunks[i] for i in indices[0]]
+    candidate_texts = [_chunks[i]["text"] for i in indices[0]]
 
     # ---- Step 4: rerank → top-3 ----------------------------------------------
     # This is the key differentiator: raw vector similarity captures semantic
@@ -110,11 +137,13 @@ def query_document(query: str) -> Dict[str, Any]:
 
     top_chunks: List[Dict[str, Any]] = []
     for result in rerank_resp.results:
+        full_idx = int(indices[0][result.index])
         top_chunks.append(
             {
-                "id": f"chunk_{result.index}",          # stable id for citation linking
+                "id": f"chunk_{full_idx}",
                 "text": candidate_texts[result.index],
                 "relevance_score": float(result.relevance_score),
+                "pages": _chunks[full_idx].get("pages", []),
             }
         )
 
@@ -127,6 +156,7 @@ def query_document(query: str) -> Dict[str, Any]:
         model="command-r-plus-08-2024",
         message=query,
         documents=documents,
+        chat_history=chat_history,
     )
 
     # Serialise citations (character-level positions in response.text)
@@ -150,10 +180,17 @@ def query_document(query: str) -> Dict[str, Any]:
 
 
 def reset() -> None:
-    """Clear the in-memory index so a new document can be uploaded."""
+    """Clear the in-memory index and delete persisted data files."""
     global _chunks, _index
     _chunks = []
     _index = None
+    
+    index_path = _DATA_DIR / "index.faiss"
+    chunks_path = _DATA_DIR / "chunks.json"
+    if index_path.exists():
+        index_path.unlink()
+    if chunks_path.exists():
+        chunks_path.unlink()
 
 
 def has_document() -> bool:
@@ -181,3 +218,7 @@ def _embed(texts: List[str], input_type: str) -> np.ndarray:
         embedding_types=["float"],
     )
     return np.array(resp.embeddings.float, dtype="float32")
+
+
+# Load persisted state on module import (after all defs/state are declared)
+_try_load()

@@ -6,7 +6,7 @@ Approximates token-based chunking at ~4 chars per token:
 Splits by progressively finer separators until chunks are small enough.
 """
 
-from typing import List
+from typing import Any, Dict, List, Optional, Tuple
 
 
 CHUNK_SIZE = 2048    # ≈ 512 tokens @ 4 chars/token
@@ -106,3 +106,63 @@ def _split(
         _flush_bucket()
 
     return [c.strip() for c in chunks if c.strip()]
+
+
+def chunk_pages(
+    passages: List[Tuple[str, Optional[int]]],
+    chunk_size: int = CHUNK_SIZE,
+    chunk_overlap: int = CHUNK_OVERLAP,
+) -> List[Dict[str, Any]]:
+    """
+    Chunk passages that have (text, page_number) tuples.
+    
+    Each output dict has:
+      - text: the chunk text (str)
+      - pages: list of unique sorted page ints, or [] if all-None
+    """
+    if not passages:
+        return []
+
+    # Join all page texts with \n\n separator, build char->page map
+    joined_text = []
+    char_to_page: List[Optional[int]] = []
+
+    for page_text, page_num in passages:
+        for ch in page_text:
+            joined_text.append(ch)
+            char_to_page.append(page_num)
+
+        joined_text.append("\n")
+        char_to_page.append(None)
+        joined_text.append("\n")
+        char_to_page.append(None)
+
+    joined = "".join(joined_text)
+
+    # Run existing chunk_text logic on joined text
+    chunk_texts = _split(
+        joined.strip(),
+        ["\n\n", "\n", ". ", " ", ""],
+        chunk_size,
+        chunk_overlap,
+    )
+
+    # For each chunk, find char offset and determine pages
+    result: List[Dict[str, Any]] = []
+    last_end = 0
+
+    for chunk_text in chunk_texts:
+        start = joined.find(chunk_text, last_end)
+        if start == -1:
+            start = last_end
+        end = start + len(chunk_text)
+
+        # Collect pages from char range [start, end)
+        pages: List[Optional[int]] = char_to_page[start:end]
+        unique_pages = sorted(set(p for p in pages if p is not None))
+        page_list = [] if not unique_pages else unique_pages
+
+        result.append({"text": chunk_text, "pages": page_list})
+        last_end = end
+
+    return result

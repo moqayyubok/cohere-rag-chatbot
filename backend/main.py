@@ -4,6 +4,7 @@ FastAPI application — routes for document upload, chat, and reset.
 
 import io
 import os
+from typing import List, Optional, Tuple
 
 import pdfplumber
 from dotenv import load_dotenv
@@ -41,6 +42,7 @@ app.add_middleware(
 
 class ChatRequest(BaseModel):
     query: str
+    chat_history: Optional[List[dict]] = None
 
 
 # ---------------------------------------------------------------------------
@@ -60,7 +62,7 @@ async def upload_document(file: UploadFile = File(...)):
     is_pdf = filename.lower().endswith(".pdf")
     if is_pdf:
         try:
-            text = _extract_pdf(content)
+            passages = _extract_pdf(content)
         except (getattr(pdfplumber, "PDFSyntaxError", PDFSyntaxError), PDFSyntaxError) as exc:
             raise HTTPException(
                 status_code=400,
@@ -73,14 +75,15 @@ async def upload_document(file: UploadFile = File(...)):
             ) from exc
     elif filename.lower().endswith(".txt") or (file.content_type or "").startswith("text/"):
         text = content.decode("utf-8", errors="ignore")
+        passages = [(text, None)]
     else:
         raise HTTPException(
             status_code=400,
             detail="Unsupported file type. Please upload a PDF (.pdf) or plain-text (.txt) file.",
         )
 
-    text = text.strip()
-    if not text:
+    text = "\n\n".join([p[0] for p in passages])
+    if not text.strip():
         if is_pdf:
             raise HTTPException(
                 status_code=400,
@@ -92,7 +95,7 @@ async def upload_document(file: UploadFile = File(...)):
         )
 
     try:
-        chunk_count = pipeline.ingest_document(text)
+        chunk_count = pipeline.ingest_document(passages)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Processing failed: {exc}") from exc
 
@@ -121,7 +124,7 @@ async def chat(request: ChatRequest):
         }
 
     try:
-        result = pipeline.query_document(query)
+        result = pipeline.query_document(query, chat_history=request.chat_history)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Query failed: {exc}") from exc
 
@@ -145,11 +148,11 @@ async def status():
 # ---------------------------------------------------------------------------
 
 
-def _extract_pdf(content: bytes) -> str:
+def _extract_pdf(content: bytes) -> List[Tuple[str, int]]:
     pages = []
     with pdfplumber.open(io.BytesIO(content)) as pdf:
-        for page in pdf.pages:
+        for page_num, page in enumerate(pdf.pages, start=1):
             page_text = page.extract_text()
             if page_text:
-                pages.append(page_text)
-    return "\n\n".join(pages)
+                pages.append((page_text, page_num))
+    return pages

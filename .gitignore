@@ -11,6 +11,9 @@ venv/
 dist/
 build/
 
+# Backend data
+backend/data/
+
 # Node
 node_modules/
 .next/
