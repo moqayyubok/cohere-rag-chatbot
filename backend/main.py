@@ -4,11 +4,13 @@ FastAPI application — routes for document upload, chat, and reset.
 
 import io
 import os
+from typing import List, Optional, Tuple
 
 import pdfplumber
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from pdfminer.pdfparser import PDFSyntaxError
 from pydantic import BaseModel
 
 load_dotenv()
@@ -40,6 +42,7 @@ app.add_middleware(
 
 class ChatRequest(BaseModel):
     query: str
+    chat_history: Optional[List[dict]] = None
 
 
 # ---------------------------------------------------------------------------
@@ -56,25 +59,43 @@ async def upload_document(file: UploadFile = File(...)):
     content = await file.read()
     filename = file.filename or ""
 
-    if filename.lower().endswith(".pdf"):
-        text = _extract_pdf(content)
+    is_pdf = filename.lower().endswith(".pdf")
+    if is_pdf:
+        try:
+            passages = _extract_pdf(content)
+        except (getattr(pdfplumber, "PDFSyntaxError", PDFSyntaxError), PDFSyntaxError) as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="PDF could not be read. It may be password-protected or corrupted.",
+            ) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="PDF could not be read. It may be password-protected or corrupted.",
+            ) from exc
     elif filename.lower().endswith(".txt") or (file.content_type or "").startswith("text/"):
         text = content.decode("utf-8", errors="ignore")
+        passages = [(text, None)]
     else:
         raise HTTPException(
             status_code=400,
             detail="Unsupported file type. Please upload a PDF (.pdf) or plain-text (.txt) file.",
         )
 
-    text = text.strip()
-    if not text:
+    text = "\n\n".join([p[0] for p in passages])
+    if not text.strip():
+        if is_pdf:
+            raise HTTPException(
+                status_code=400,
+                detail="No text found. This appears to be a scanned/image-only PDF — OCR is not yet supported. Try a text-based PDF or paste the text into a .txt file.",
+            )
         raise HTTPException(
             status_code=400,
-            detail="Could not extract any text from the uploaded file.",
+            detail="No text found in the .txt file. Please upload a non-empty text file.",
         )
 
     try:
-        chunk_count = pipeline.ingest_document(text)
+        chunk_count = pipeline.ingest_document(passages)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Processing failed: {exc}") from exc
 
@@ -103,7 +124,7 @@ async def chat(request: ChatRequest):
         }
 
     try:
-        result = pipeline.query_document(query)
+        result = pipeline.query_document(query, chat_history=request.chat_history)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Query failed: {exc}") from exc
 
@@ -127,11 +148,11 @@ async def status():
 # ---------------------------------------------------------------------------
 
 
-def _extract_pdf(content: bytes) -> str:
+def _extract_pdf(content: bytes) -> List[Tuple[str, int]]:
     pages = []
     with pdfplumber.open(io.BytesIO(content)) as pdf:
-        for page in pdf.pages:
+        for page_num, page in enumerate(pdf.pages, start=1):
             page_text = page.extract_text()
             if page_text:
-                pages.append(page_text)
-    return "\n\n".join(pages)
+                pages.append((page_text, page_num))
+    return pages

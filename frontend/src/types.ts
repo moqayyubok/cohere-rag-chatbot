@@ -9,6 +9,7 @@ export interface SourceChunk {
   id: string;            // e.g. "chunk_0"
   text: string;
   relevance_score: number;
+  pages?: number[];
 }
 
 export interface Message {

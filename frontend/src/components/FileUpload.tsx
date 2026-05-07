@@ -1,69 +1,64 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 interface Props {
   onUpload: (file: File) => Promise<void>;
-  onReset: () => void;
+  onReset: (afterReset?: () => void) => Promise<void>;
   documentLoaded: boolean;
   uploading: boolean;
+  uploadError: string | null;
 }
 
-export function FileUpload({ onUpload, onReset, documentLoaded, uploading }: Props) {
+export function FileUpload({ onUpload, onReset, documentLoaded, uploading, uploadError }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [dragOver, setDragOver] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
 
-  const handleFiles = (files: FileList | null) => {
+  const openPicker = () => inputRef.current?.click();
+
+  useEffect(() => {
+    if (uploading) setLocalError(null);
+  }, [uploading]);
+
+  const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     const file = files[0];
+    setLocalError(null);
     if (!file.name.match(/\.(pdf|txt)$/i)) {
-      alert("Please upload a PDF or .txt file.");
+      setLocalError("Please upload a PDF or .txt file.");
       return;
     }
-    onUpload(file);
+    await onUpload(file);
   };
 
-  if (documentLoaded) {
-    return (
-      <button
-        onClick={onReset}
-        className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium
-                   bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white
-                   border border-zinc-700 hover:border-zinc-500 transition-all"
-        title="Upload a new document"
-      >
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-            d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-        </svg>
-        New document
-      </button>
-    );
-  }
+  const error = localError ?? uploadError;
 
   return (
-    <>
+    <div className="flex items-center gap-3 min-w-0">
       <input
         ref={inputRef}
         type="file"
         accept=".pdf,.txt"
         className="hidden"
-        onChange={(e) => handleFiles(e.target.files)}
+        onChange={(e) => {
+          const input = e.currentTarget;
+          handleFiles(input.files).finally(() => {
+            input.value = "";
+          });
+        }}
       />
       <button
-        onClick={() => inputRef.current?.click()}
-        disabled={uploading}
-        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-        onDragLeave={() => setDragOver(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragOver(false);
-          handleFiles(e.dataTransfer.files);
+        onClick={() => {
+          if (documentLoaded) {
+            void onReset(openPicker);
+          } else {
+            openPicker();
+          }
         }}
-        className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-all
-          border ${dragOver
-            ? "border-indigo-400 bg-indigo-900/30 text-indigo-300"
-            : "border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white hover:border-zinc-500"
-          } ${uploading ? "opacity-60 cursor-not-allowed" : "cursor-pointer"}`}
-        title="Upload a PDF or text document"
+        disabled={uploading}
+        className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium
+                   bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white
+                   border border-zinc-700 hover:border-zinc-500 transition-all
+                   disabled:opacity-60 disabled:cursor-not-allowed"
+        title={documentLoaded ? "Clear document and upload another" : "Upload a PDF or text document"}
       >
         {uploading ? (
           <>
@@ -73,6 +68,14 @@ export function FileUpload({ onUpload, onReset, documentLoaded, uploading }: Pro
                 d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
             </svg>
             Processing…
+          </>
+        ) : documentLoaded ? (
+          <>
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            Clear document
           </>
         ) : (
           <>
@@ -84,6 +87,7 @@ export function FileUpload({ onUpload, onReset, documentLoaded, uploading }: Pro
           </>
         )}
       </button>
-    </>
+      {error && <span className="text-xs text-red-400 truncate max-w-[260px]">{error}</span>}
+    </div>
   );
 }
